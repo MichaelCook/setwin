@@ -37,33 +37,66 @@ Rule.prototype.toString = function() {
 const Indicator = GObject.registerClass(
 class Indicator extends PanelMenu.Button {
     _init() {
-        super._init(0.0, _('Setwin 45 Indicator'));
+        super._init(0.0, _('Setwin Indicator'));
 
-        this.add_child(new St.Icon({
+        this._icon = new St.Icon({
             icon_name: 'view-grid-symbolic',
             style_class: 'system-status-icon',
-        }));
+        });
+        this.add_child(this._icon);
 
-        let item = new PopupMenu.PopupMenuItem(_('Place windows'));
-        item.connect('activate', this._activated);
-        this.menu.addMenuItem(item);
+        this._placeItem = new PopupMenu.PopupMenuItem(_('Place windows'));
+        this._placeItem.connect('activate', () => this._activated());
+        this.menu.addMenuItem(this._placeItem);
+
+        // Shows the last error; hidden when there isn't one.
+        this._errorItem = new PopupMenu.PopupMenuItem('');
+        this._errorItem.setSensitive(false);
+        this._errorItem.hide();
+        this.menu.addMenuItem(this._errorItem);
     }
 
     _activated() {
         log('setwin: _activated...');
 
+        try {
+            this._placeWindows();
+        } catch (e) {
+            this._showError(e.message);
+            log('setwin: _activated...done');
+            return;
+        }
+
+        this._clearError();
+        log('setwin: _activated...done');
+    }
+
+    _placeWindows() {
         let home_dir = GLib.get_home_dir();
         let config_path = GLib.build_filenamev([home_dir, '.config/setwin.json']);
 
-        let contents = Shell.get_file_contents_utf8_sync(config_path);
+        let contents;
+        try {
+            contents = Shell.get_file_contents_utf8_sync(config_path);
+        } catch (e) {
+            throw new Error(`Cannot read ${config_path}: ${e.message}`);
+        }
 
-        let configs = JSON.parse(contents);
+        let configs;
+        try {
+            configs = JSON.parse(contents);
+        } catch (e) {
+            throw new Error(`Bad JSON in ${config_path}: ${e.message}`);
+        }
+
+        if (!Array.isArray(configs))
+            throw new Error(`${config_path}: expected a JSON array of rules`);
 
         /*
           Create the array of Rules objects from the `config_path` file
          */
         let rules = [];
-        configs.forEach(function (cfg) {
+        configs.forEach(function (cfg, index) {
             let wmclass = cfg['wmclass'];
             let title = cfg['title'];
             let workspace = cfg['workspace'];
@@ -73,7 +106,12 @@ class Indicator extends PanelMenu.Button {
             let height = cfg['height'];
             let above = cfg['above'];
             let max_match = cfg['max_match'];
-            let rule = new Rule(wmclass, title, workspace, x, y, width, height, above, max_match);
+            let rule;
+            try {
+                rule = new Rule(wmclass, title, workspace, x, y, width, height, above, max_match);
+            } catch (e) {
+                throw new Error(`Rule ${index}: ${e.message}`);
+            }
             // log(`setwin: rule ${rule}`);
             rules.push(rule);
         });
@@ -83,8 +121,11 @@ class Indicator extends PanelMenu.Button {
         /*
           Get the monitor size
         */
-        let geo = global.display.get_monitor_geometry(0);  // TODO: support multiple monitors
-        log(`setwin: monitor geometry ${geo.x} ${geo.y} ${geo.width} ${geo.height}`);
+        let monitor_index = global.display.get_primary_monitor();
+        let geo = global.display.get_monitor_geometry(monitor_index);
+        log(`setwin: monitor ${monitor_index} geometry ${geo.x} ${geo.y} ${geo.width} ${geo.height}`);
+        let monitor_x = geo.x;
+        let monitor_y = geo.y;
         let monitor_width = geo.width;
         let monitor_height = geo.height;
 
@@ -109,7 +150,6 @@ class Indicator extends PanelMenu.Button {
                 }
 
                 if (rule.wmclass !== undefined) {
-                    let wmclass = mw.get_wm_class();
                     if (!rule.wmclass.test(wmclass)) {
                         log(`setwin: | wmclass unmatched ${wmclass}`);
                         return;
@@ -118,7 +158,6 @@ class Indicator extends PanelMenu.Button {
                 }
 
                 if (rule.title !== undefined) {
-                    let title = mw.get_title();
                     if (!rule.title.test(title)) {
                         log(`setwin: | title unmatched ${title}`);
                         return;
@@ -154,7 +193,7 @@ class Indicator extends PanelMenu.Button {
                     mw.unmaximize(Meta.MaximizeFlags.BOTH);
                 }
 
-                if (x !== undefined || y !== undefined || width !== undefined || height != undefined) {
+                if (x !== undefined || y !== undefined || width !== undefined || height !== undefined) {
                     let old_x = actor.get_x();
                     let old_y = actor.get_y();
                     let old_width = actor.get_width();
@@ -162,11 +201,11 @@ class Indicator extends PanelMenu.Button {
                     if (x === undefined)
                         x = old_x;
                     else if (x < 0)
-                        x = monitor_width + x;
+                        x = monitor_x + monitor_width + x;
                     if (y === undefined)
                         y = old_y;
                     else if (y < 0)
-                        y = monitor_height + y;
+                        y = monitor_y + monitor_height + y;
                     if (width === undefined)
                         width = old_width;
                     else if (width < 0)
@@ -189,8 +228,7 @@ class Indicator extends PanelMenu.Button {
                         /* Create new workspaces if necessary */
                         let mgr = global.workspace_manager;
                         for (let i = mgr.n_workspaces; i <= rule.workspace; i++) {
-                            log(`setwin: | | | add workspace ${i-1}`);
-                            mw.change_workspace_by_index(i - 1, false);
+                            log(`setwin: | | | add workspace ${i}`);
                             mgr.append_new_workspace(false, 0);
                         }
 
@@ -210,7 +248,20 @@ class Indicator extends PanelMenu.Button {
             });
         });
 
-        log('setwin: _activated...done');
+        log('setwin: _placeWindows...done');
+    }
+
+    _showError(message) {
+        log(`setwin: ERROR: ${message}`);
+        this._icon.icon_name = 'dialog-error-symbolic';
+        this._errorItem.label.text = message;
+        this._errorItem.show();
+        Main.notify('Setwin', `Failed to place windows: ${message}`);
+    }
+
+    _clearError() {
+        this._icon.icon_name = 'view-grid-symbolic';
+        this._errorItem.hide();
     }
 });
 

@@ -1,5 +1,5 @@
 {
-  "$id": "http://www.waxrat.com/setwin",
+  "$id": "https://www.waxrat.com/setwin",
   "$schema": "http://json-schema.org/draft-04/schema#",
   "title": "JSON schema for Setwin's configuration file setwin.json",
   "type": "array",
