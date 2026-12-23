@@ -15,10 +15,11 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 class Rule {
-    constructor(wmclass, title, workspace, x, y, width, height, above, max_match) {
+    constructor(wmclass, title, workspace, monitor, x, y, width, height, above, max_match) {
         this.wmclass = wmclass === undefined ? undefined : new RegExp(wmclass);
         this.title = title === undefined ? undefined : new RegExp(title);
         this.workspace = workspace; // 0-based, -1 means sticky (i.e., all workspaces)
+        this.monitor = monitor;     // 0-based monitor index
         this.x = x;
         this.y = y;
         this.width = width;     // 0 to maximize
@@ -29,7 +30,7 @@ class Rule {
 }
 
 Rule.prototype.toString = function() {
-  return `Rule(${this.wmclass},${this.title},${this.workspace},` +
+  return `Rule(${this.wmclass},${this.title},${this.workspace},${this.monitor},` +
          `${this.x},${this.y},${this.width},${this.height},` +
          `${this.above},${this.max_match})`;
 }
@@ -100,15 +101,21 @@ class Indicator extends PanelMenu.Button {
             let wmclass = cfg['wmclass'];
             let title = cfg['title'];
             let workspace = cfg['workspace'];
+            let monitor = cfg['monitor'];
             let x = cfg['x'];
             let y = cfg['y'];
             let width = cfg['width'];
             let height = cfg['height'];
             let above = cfg['above'];
             let max_match = cfg['max_match'];
+            if (monitor !== undefined) {
+                let n_monitors = global.display.get_n_monitors();
+                if (!Number.isInteger(monitor) || monitor < 0 || monitor >= n_monitors)
+                    throw new Error(`Rule ${index}: monitor ${monitor} is not a monitor index (0..${n_monitors - 1})`);
+            }
             let rule;
             try {
-                rule = new Rule(wmclass, title, workspace, x, y, width, height, above, max_match);
+                rule = new Rule(wmclass, title, workspace, monitor, x, y, width, height, above, max_match);
             } catch (e) {
                 throw new Error(`Rule ${index}: ${e.message}`);
             }
@@ -117,17 +124,6 @@ class Indicator extends PanelMenu.Button {
         });
 
         log(`setwin: Rule count ${rules.length}`);
-
-        /*
-          Get the monitor size
-        */
-        let monitor_index = global.display.get_primary_monitor();
-        let geo = global.display.get_monitor_geometry(monitor_index);
-        log(`setwin: monitor ${monitor_index} geometry ${geo.x} ${geo.y} ${geo.width} ${geo.height}`);
-        let monitor_x = geo.x;
-        let monitor_y = geo.y;
-        let monitor_width = geo.width;
-        let monitor_height = geo.height;
 
         /*
           For each window, try to match each rule.
@@ -170,6 +166,11 @@ class Indicator extends PanelMenu.Button {
                 if (rule.max_match !== undefined)
                     --rule.max_match;
 
+                if (rule.monitor !== undefined) {
+                    log(`setwin: | | | monitor ${rule.monitor}`);
+                    mw.move_to_monitor(rule.monitor);
+                }
+
                 let x = rule.x;
                 let y = rule.y;
                 let width = rule.width;
@@ -181,19 +182,32 @@ class Indicator extends PanelMenu.Button {
                     x = y = width = height = undefined;
                 } else if (width === 0) {
                     log(`setwin: | | | maximize horizontal`);
+                    mw.unmaximize();
                     mw.maximize(Meta.MaximizeFlags.HORIZONTAL);
-                    mw.unmaximize(Meta.MaximizeFlags.VERTICAL);
                     x = width = undefined;
                 } else if (height === 0) {
                     log(`setwin: | | | maximize vertical`);
+                    mw.unmaximize();
                     mw.maximize(Meta.MaximizeFlags.VERTICAL);
-                    mw.unmaximize(Meta.MaximizeFlags.HORIZONTAL);
                     y = height = undefined;
                 } else {
-                    mw.unmaximize(Meta.MaximizeFlags.BOTH);
+                    mw.unmaximize();
                 }
 
                 if (x !== undefined || y !== undefined || width !== undefined || height !== undefined) {
+                    /*
+                      Measure against the monitor the window is on.  If the
+                      rule moved the window to another monitor, that is the
+                      monitor it is on now.
+                    */
+                    let monitor_index = rule.monitor !== undefined ? rule.monitor : mw.get_monitor();
+                    let geo = global.display.get_monitor_geometry(monitor_index);
+                    log(`setwin: | | | monitor ${monitor_index} geometry ${geo.x} ${geo.y} ${geo.width} ${geo.height}`);
+                    let monitor_x = geo.x;
+                    let monitor_y = geo.y;
+                    let monitor_width = geo.width;
+                    let monitor_height = geo.height;
+
                     let old_x = actor.get_x();
                     let old_y = actor.get_y();
                     let old_width = actor.get_width();
@@ -214,12 +228,27 @@ class Indicator extends PanelMenu.Button {
                         height = old_height;
                     else if (height < 0)
                         height = monitor_height + height;
-                    log(`setwin: | | | x ${old_x}->${x}, y ${old_y}->${y}, w ${old_width}->${width}, h ${old_height}->${height}`);
-                    mw.move_resize_frame(true, x, y, width, height);
+                    log(`setwin: | | | x ${old_x}->${x}, y ${old_y}->${y}, w ${old_width}->${width}, h ${old_height}->${height} (deferred)`);
+                    /*
+                      Resize on the next main-loop turn.  The unmaximize or
+                      maximize above is still in flight (a Wayland configure
+                      round-trip), so a resize issued now is dropped while
+                      the window is still flagged maximized, and the
+                      unmaximize's saved-rect restore lands instead.
+                    */
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                        try {
+                            mw.move_resize_frame(true, x, y, width, height);
+                        } catch (e) {
+                            log(`setwin: resize failed for "${title}": ${e.message}`);
+                        }
+                        return GLib.SOURCE_REMOVE;
+                    });
                 }
 
                 if (rule.workspace !== undefined) {
                     if (rule.workspace == -1) {
+                        log(`setwin: | | | sticky`);
                         mw.stick();
                     } else {
                         mw.unstick();
@@ -269,11 +298,16 @@ export default class SetwinExtension extends Extension {
     enable() {
         this._indicator = new Indicator();
         Main.panel.addToStatusArea(this.uuid, this._indicator);
+        Main.wm.addKeybinding('place-windows', this.getSettings(),
+                              Meta.KeyBindingFlags.NONE,
+                              Shell.ActionMode.NORMAL,
+                              () => this._indicator._activated());
         log('setwin: enable')
     }
 
     disable() {
         log('setwin: disable')
+        Main.wm.removeKeybinding('place-windows');
         this._indicator.destroy();
         this._indicator = null;
     }

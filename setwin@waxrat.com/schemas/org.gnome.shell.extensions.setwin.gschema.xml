@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.setwin"
+          path="/org/gnome/shell/extensions/setwin/">
+    <key name="place-windows" type="as">
+      <default><![CDATA[['<Super>w']]]></default>
+      <summary>Place windows</summary>
+      <description>Keyboard shortcut to place windows according to ~/.config/setwin.json.</description>
+    </key>
+  </schema>
+</schemalist>

@@ -21,6 +21,11 @@
         "type": "integer",
         "minimum": -1
       },
+      "monitor": {
+        "$comment": "Place this window on the specified monitor (0-based)",
+        "type": "integer",
+        "minimum": 0
+      },
       "x": {
         "$comment": "Place this window at the specified X-coordinate, or negative means relative to the monitor width",
         "type": "integer"

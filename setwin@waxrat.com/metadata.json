@@ -2,8 +2,9 @@
   "name": "Setwin",
   "description": "Place windows",
   "uuid": "setwin@waxrat.com",
+  "settings-schema": "org.gnome.shell.extensions.setwin",
   "shell-version": [
-    "49",
-    "50"
+    "50",
+    "51"
   ]
 }
