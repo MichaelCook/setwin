@@ -1,5 +1,5 @@
 {
-  "$id": "http://www.waxrat.com/setwin",
+  "$id": "https://www.waxrat.com/setwin",
   "$schema": "http://json-schema.org/draft-04/schema#",
   "title": "JSON schema for Setwin's configuration file setwin.json",
   "type": "array",
@@ -20,6 +20,11 @@
         "$comment": "Place this window on the specified workspace (0-based), or -1 to be on all workspaces",
         "type": "integer",
         "minimum": -1
+      },
+      "monitor": {
+        "$comment": "Place this window on the specified monitor (0-based)",
+        "type": "integer",
+        "minimum": 0
       },
       "x": {
         "$comment": "Place this window at the specified X-coordinate, or negative means relative to the monitor width",
